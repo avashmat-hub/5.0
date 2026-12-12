@@ -1,0 +1,6 @@
+{
+  "name": "Aurelia Privé — Частный дом люксовых событий",
+  "description": "Организация закрытых показов высокой моды, камерных ужинов в уникальных локациях, услуги личных мишленовских шеф-поваров и протокольной охраны.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
