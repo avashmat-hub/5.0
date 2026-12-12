@@ -47,5 +47,21 @@
       </div>
     </noscript>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        var hasRawTsx = !!document.querySelector('script[src*="/src/main.tsx"]');
+        var isViteDev = !!document.querySelector('script[src*="/@vite/client"]');
+        if (!hasRawTsx || isViteDev) return;
+        fetch('./docs/index.html', { method: 'HEAD' })
+          .then(function (res) {
+            if (res && res.ok && !window.__SKY_RIFT_MOUNTED__) {
+              var path = window.location.pathname;
+              var base = path.endsWith('/') ? path : path.replace(/\/[^/]*$/, '/');
+              window.location.replace(base + 'docs/' + window.location.search + window.location.hash);
+            }
+          })
+          .catch(function () {});
+      })();
+    </script>
   </body>
 </html>
