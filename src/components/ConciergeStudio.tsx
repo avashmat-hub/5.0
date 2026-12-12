@@ -83,7 +83,7 @@ export function ConciergeStudio({
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 top-[76px] sm:top-[92px] z-30 flex items-end sm:items-center justify-center px-3 sm:px-6 pb-3 sm:pb-6"
+      className="fixed inset-x-0 bottom-0 top-[76px] sm:top-[92px] z-30 flex items-end sm:items-center justify-center px-3 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))] sm:pb-6"
       style={{
         pointerEvents: isInteractive ? 'auto' : 'none',
         perspective: '1400px',
@@ -92,7 +92,7 @@ export function ConciergeStudio({
       <section
         aria-label="Консьерж-студия Aurelia Privé"
         data-testid="concierge-studio"
-        className="w-full max-w-[1262px] h-[calc(100vh-96px)] sm:h-[min(740px,calc(100vh-118px))] rounded-[16px] bg-[#151210] border border-[#e7bd64]/22 shadow-[0_32px_90px_rgba(0,0,0,0.75)] flex flex-col lg:flex-row overflow-hidden"
+        className="w-full max-w-[1262px] h-[calc(100vh-96px)] h-[calc(100dvh-96px)] sm:h-[min(740px,calc(100dvh-118px))] rounded-[16px] bg-[#151210] border border-[#e7bd64]/22 shadow-[0_32px_90px_rgba(0,0,0,0.75)] flex flex-col lg:flex-row overflow-hidden"
         style={{
           opacity: story.dashboardOpacity,
           transformOrigin: 'top center',

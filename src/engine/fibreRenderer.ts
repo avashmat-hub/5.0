@@ -117,6 +117,7 @@ export class FibreRenderer {
   private height = 1;
   private dpr = 1;
   private disposed = false;
+  private readonly isMobileDevice: boolean;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -125,7 +126,7 @@ export class FibreRenderer {
       antialias: false,
       depth: false,
       stencil: false,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
       preserveDrawingBuffer: false,
     });
     if (!gl) {
@@ -133,9 +134,17 @@ export class FibreRenderer {
     }
     this.gl = gl;
     this.isSoftwareGl = detectSoftwareGl(gl);
+    this.isMobileDevice =
+      typeof navigator !== 'undefined' &&
+      /Mobi|Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
-    const floatExt = !this.isSoftwareGl ? gl.getExtension('EXT_color_buffer_float') : null;
-    this.useFloatFbo = Boolean(floatExt);
+    // Require BOTH float color buffer AND linear float texture filtering (prevents black FBO on iOS Safari / Adreno)
+    const floatExt =
+      !this.isSoftwareGl && !this.isMobileDevice
+        ? gl.getExtension('EXT_color_buffer_float')
+        : null;
+    const floatLinearExt = floatExt ? gl.getExtension('OES_texture_float_linear') : null;
+    this.useFloatFbo = Boolean(floatExt && floatLinearExt);
 
     this.strandProg = createProgram(gl, STRAND_VERT, STRAND_FRAG);
     this.beadProg = createProgram(gl, BEAD_VERT, BEAD_FRAG);
@@ -175,13 +184,14 @@ export class FibreRenderer {
       this.compLocs[u] = gl.getUniformLocation(this.compProg, u);
     }
 
-    // Software WebGL stays fast and crisp while hardware GPU runs full brief counts
-    const segs = this.isSoftwareGl ? 40 : 96;
-    this.heroCount = this.isSoftwareGl ? 180 : 300;
-    this.brushCount = this.isSoftwareGl ? 240 : 460;
-    this.beamCount = this.isSoftwareGl ? 150 : 250;
-    this.irisCount = this.isSoftwareGl ? 360 : 720;
-    this.beadCount = this.isSoftwareGl ? 180 : 300;
+    // Software WebGL & mobile GPUs use leaner vertex/instance counts to avoid memory eviction
+    const liteMode = this.isSoftwareGl || this.isMobileDevice;
+    const segs = liteMode ? 44 : 96;
+    this.heroCount = liteMode ? 170 : 300;
+    this.brushCount = liteMode ? 220 : 460;
+    this.beamCount = liteMode ? 140 : 250;
+    this.irisCount = liteMode ? 320 : 720;
+    this.beadCount = liteMode ? 160 : 300;
 
     // Build triangle-strip ribbon geometry: (segs + 1) * 2 vertices
     this.ribbonVertCount = (segs + 1) * 2;
@@ -226,7 +236,10 @@ export class FibreRenderer {
     this.fsVao = fsVao;
     this.vaos.push(fsVao);
 
-    this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+    this.resize(
+      canvas.clientWidth || window.innerWidth || 360,
+      canvas.clientHeight || window.innerHeight || 640
+    );
   }
 
   private createBuffer(data: Float32Array): WebGLBuffer {
@@ -243,12 +256,10 @@ export class FibreRenderer {
     const rng = mulberry32(seed);
     const data = new Float32Array(count * 8);
     for (let i = 0; i < count; i++) {
-      // Seed1: angleRand, widthRand, brightRand, lenRand
       data[i * 8 + 0] = (i + rng()) / count;
       data[i * 8 + 1] = rng();
       data[i * 8 + 2] = rng();
       data[i * 8 + 3] = rng();
-      // Seed2: phase, speed, bendBlend, freqRand
       data[i * 8 + 4] = rng();
       data[i * 8 + 5] = rng();
       data[i * 8 + 6] = rng();
@@ -325,18 +336,32 @@ export class FibreRenderer {
     const fbo = gl.createFramebuffer();
     if (!tex || !fbo) throw new Error('Failed to create FBO');
 
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    const internalFormat = this.useFloatFbo ? gl.RGBA16F : gl.RGBA8;
-    const type = this.useFloatFbo ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
-    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, gl.RGBA, type, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const attach = (useFloat: boolean): number => {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      const internalFormat = useFloat ? gl.RGBA16F : gl.RGBA8;
+      const type = useFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, gl.RGBA, type, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    };
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    let status = attach(this.useFloatFbo);
+    if (status !== gl.FRAMEBUFFER_COMPLETE && this.useFloatFbo) {
+      this.useFloatFbo = false;
+      status = attach(false);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+      throw new Error(`Incomplete WebGL2 FBO status: ${status}`);
+    }
 
     return { fbo, tex, width, height };
   }
@@ -349,10 +374,16 @@ export class FibreRenderer {
 
   public resize(cssWidth: number, cssHeight: number): void {
     if (this.disposed) return;
+    const safeCssW = Math.max(320, cssWidth || window.innerWidth || 320);
+    const safeCssH = Math.max(400, cssHeight || window.innerHeight || 400);
     const rawDpr = window.devicePixelRatio || 1;
-    this.dpr = this.isSoftwareGl ? 1.0 : Math.min(rawDpr, 1.6);
-    const w = Math.max(2, Math.floor(cssWidth * this.dpr));
-    const h = Math.max(2, Math.floor(cssHeight * this.dpr));
+    this.dpr = this.isSoftwareGl
+      ? 1.0
+      : this.isMobileDevice
+        ? Math.min(rawDpr, 1.25)
+        : Math.min(rawDpr, 1.6);
+    const w = Math.max(2, Math.floor(safeCssW * this.dpr));
+    const h = Math.max(2, Math.floor(safeCssH * this.dpr));
     if (w === this.width && h === this.height && this.rtSharp) return;
 
     this.width = w;
@@ -369,7 +400,7 @@ export class FibreRenderer {
     this.rtSharp = this.createTarget(w, h);
     this.rtQ1 = this.createTarget(w / 4, h / 4);
     this.rtQ2 = this.createTarget(w / 4, h / 4);
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.isMobileDevice) {
       this.rtE1 = this.createTarget(w / 8, h / 8);
       this.rtE2 = this.createTarget(w / 8, h / 8);
     } else {

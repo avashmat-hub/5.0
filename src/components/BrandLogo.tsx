@@ -13,7 +13,9 @@ function buildTransparentLogoUrl(): Promise<string> {
 
   pendingPromise = new Promise<string>((resolve) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (/^https?:\/\//i.test(LOGO_SRC)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       try {
         const w = img.naturalWidth;

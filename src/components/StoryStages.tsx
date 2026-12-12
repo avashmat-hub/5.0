@@ -38,11 +38,11 @@ export function StoryStages({
   onJumpBeat,
   onOpenAsset,
 }: StoryStagesProps) {
-  const introT = reducedMotion ? 10 : introElapsed;
-  const heroScrambleElapsed = Math.max(0, introT - 0.13);
-  const pillWipe = reducedMotion ? 1 : easeOutCubic((introT - 0.83) / 0.3);
-  const heroParaAlpha = reducedMotion ? 1 : Math.max(0, Math.min(1, (introT - 0.97) / 0.33));
-  const secondaryCtaAlpha = reducedMotion ? 1 : Math.max(0, Math.min(1, (introT - 1.17) / 0.18));
+  const introT = reducedMotion ? 10 : Math.max(0.4, introElapsed);
+  const heroScrambleElapsed = Math.max(0.15, introT - 0.08);
+  const pillWipe = reducedMotion ? 1 : Math.max(0.15, easeOutCubic((introT - 0.35) / 0.35));
+  const heroParaAlpha = reducedMotion ? 1 : Math.max(0.12, Math.min(1, (introT - 0.4) / 0.35));
+  const secondaryCtaAlpha = reducedMotion ? 1 : Math.max(0.12, Math.min(1, (introT - 0.55) / 0.25));
 
   const dinnerAsset = MEDIA_ASSETS[1]; // IMG_9200
   const runwayAsset = MEDIA_ASSETS[0]; // IMG_9209.MP4 with IMG_9208 poster

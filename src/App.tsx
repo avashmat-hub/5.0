@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FibreRenderer } from './engine/fibreRenderer';
+import { Canvas2DFibreFallback } from './engine/canvas2dFallback';
 import {
   SCROLL_K_RATIO,
   STORY_MAX_S,
@@ -23,6 +24,8 @@ import { MediaLightbox } from './components/MediaLightbox';
 
 const STORAGE_KEY = 'aurelia_prive_briefs_v1';
 
+type RenderMode = 'webgl' | 'canvas2d' | 'css';
+
 const DEFAULT_CONFIG: EstimatorInput = {
   format: 'cliff_dinner',
   location: 'cliff_ledge',
@@ -37,6 +40,24 @@ const DEFAULT_CONFIG: EstimatorInput = {
   },
 };
 
+function getViewportSize(): { w: number; h: number } {
+  if (typeof window === 'undefined') return { w: 1440, h: 900 };
+  const vv = window.visualViewport;
+  const w = Math.max(320, Math.round(vv?.width || window.innerWidth || 1440));
+  const h = Math.max(400, Math.round(vv?.height || window.innerHeight || 900));
+  return { w, h };
+}
+
+function getPrefersReducedMotion(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false;
+  } catch {
+    return false;
+  }
+}
+
 function loadSavedBriefs(): SavedBrief[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -50,16 +71,25 @@ function loadSavedBriefs(): SavedBrief[] {
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef<FibreRenderer | null>(null);
+  const rafTickedRef = useRef(false);
 
-  const [webglUnavailable, setWebglUnavailable] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
-  const [viewportH, setViewportH] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerHeight : 900
-  );
-  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 820 || window.innerWidth < window.innerHeight : false
-  );
+  const [renderMode, setRenderMode] = useState<RenderMode>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('fallback2d') === '1') return 'canvas2d';
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+    return 'webgl';
+  });
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => getPrefersReducedMotion());
+  const [viewportH, setViewportH] = useState<number>(() => getViewportSize().h);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => {
+    const { w, h } = getViewportSize();
+    return w <= 820 || w < h;
+  });
 
   const [activeTab, setActiveTab] = useState<StudioTabId>('overview');
   const [config, setConfig] = useState<EstimatorInput>(DEFAULT_CONFIG);
@@ -72,8 +102,8 @@ export default function App() {
     secBElapsed: number;
     secCElapsed: number;
   }>(() => ({
-    story: evaluateStoryState(3.2, 0, false, false),
-    introElapsed: 0,
+    story: evaluateStoryState(3.2, 0.4, false, false),
+    introElapsed: 0.4,
     secBElapsed: 0,
     secCElapsed: 0,
   }));
@@ -107,80 +137,163 @@ export default function App() {
   const jumpToBeat = useCallback((tau: number, tab?: StudioTabId) => {
     if (tab) setActiveTab(tab);
     const s = mapTauToScroll(tau);
-    const k = SCROLL_K_RATIO * window.innerHeight;
-    window.scrollTo({
-      top: s * k,
-      behavior: reducedMotion ? 'auto' : 'smooth',
-    });
+    const k = SCROLL_K_RATIO * getViewportSize().h;
+    try {
+      window.scrollTo({
+        top: s * k,
+        behavior: reducedMotion ? 'auto' : 'smooth',
+      });
+    } catch {
+      window.scrollTo(0, s * k);
+    }
   }, [reducedMotion]);
 
-  // Respect prefers-reduced-motion + support ?autostart=1 or ?beat=<tau> for instant jumps
+  // Respect prefers-reduced-motion safely (iOS < 14 + WebViews) + support ?autostart=1 or ?beat=<tau>
   useEffect(() => {
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const updateRm = () => setReducedMotion(mq.matches);
-    updateRm();
-    mq.addEventListener('change', updateRm);
+    let mq: MediaQueryList | null = null;
+    const updateRm = () => setReducedMotion(getPrefersReducedMotion());
 
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      const tabParam = params.get('tab') as StudioTabId | null;
-      if (tabParam) setActiveTab(tabParam);
-      const s = mapTauToScroll(22.6);
-      window.scrollTo({ top: s * SCROLL_K_RATIO * window.innerHeight, behavior: 'auto' });
-    } else if (params.get('beat')) {
-      const targetTau = Number(params.get('beat'));
-      if (!Number.isNaN(targetTau)) {
-        const s = mapTauToScroll(targetTau);
-        window.scrollTo({ top: s * SCROLL_K_RATIO * window.innerHeight, behavior: 'auto' });
+    try {
+      if (typeof window.matchMedia === 'function') {
+        mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+        updateRm();
+        if (typeof mq.addEventListener === 'function') {
+          mq.addEventListener('change', updateRm);
+        } else if (typeof mq.addListener === 'function') {
+          mq.addListener(updateRm);
+        }
+      }
+    } catch {
+      // Ignore unsupported matchMedia environments
+    }
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const vh = getViewportSize().h;
+      if (params.get('autostart') === '1') {
+        const tabParam = params.get('tab') as StudioTabId | null;
+        if (tabParam) setActiveTab(tabParam);
+        const s = mapTauToScroll(22.6);
+        window.scrollTo(0, s * SCROLL_K_RATIO * vh);
+      } else if (params.get('beat')) {
+        const targetTau = Number(params.get('beat'));
+        if (!Number.isNaN(targetTau)) {
+          const s = mapTauToScroll(targetTau);
+          window.scrollTo(0, s * SCROLL_K_RATIO * vh);
+        }
+      }
+    } catch {
+      // Ignore query parsing errors
+    }
+
+    // Safety timer: guarantee Hero copy/buttons are fully visible even if rAF is throttled
+    const safetyTimer = window.setTimeout(() => {
+      if (!rafTickedRef.current) {
+        const { w, h } = getViewportSize();
+        const portraitNow = w <= 820 || w < h;
+        setUiSnapshot((prev) => ({
+          ...prev,
+          story: evaluateStoryState(prev.story.tau, 2.5, portraitNow, true),
+          introElapsed: Math.max(prev.introElapsed, 2.5),
+        }));
+      }
+    }, 500);
+
+    return () => {
+      window.clearTimeout(safetyTimer);
+      try {
+        if (mq) {
+          if (typeof mq.removeEventListener === 'function') {
+            mq.removeEventListener('change', updateRm);
+          } else if (typeof mq.removeListener === 'function') {
+            mq.removeListener(updateRm);
+          }
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+  }, []);
+
+  // Mount WebGL2 FibreRenderer (or pristine Canvas2D fallback) and run resilient rAF loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    let webglRenderer: FibreRenderer | null = null;
+    let canvas2dRenderer: Canvas2DFibreFallback | null = null;
+    let contextLost = false;
+
+    if (canvas && renderMode === 'webgl') {
+      try {
+        webglRenderer = new FibreRenderer(canvas);
+      } catch {
+        setRenderMode('canvas2d');
+        return;
+      }
+    } else if (canvas && renderMode === 'canvas2d') {
+      try {
+        canvas2dRenderer = new Canvas2DFibreFallback(canvas);
+      } catch {
+        setRenderMode('css');
+        return;
       }
     }
 
-    return () => mq.removeEventListener('change', updateRm);
-  }, []);
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      webglRenderer?.dispose();
+      webglRenderer = null;
+      setRenderMode('canvas2d');
+    };
 
-  // Mount WebGL2 FibreRenderer once and run single rAF choreography loop
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    let renderer: FibreRenderer | null = null;
-    if (canvas) {
-      try {
-        renderer = new FibreRenderer(canvas);
-        rendererRef.current = renderer;
-      } catch {
-        setWebglUnavailable(true);
-      }
+    if (canvas && renderMode === 'webgl') {
+      canvas.addEventListener('webglcontextlost', handleContextLost, false);
     }
 
     const onResize = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const { w, h } = getViewportSize();
       setViewportH(h);
       setIsPortrait(w <= 820 || w < h);
-      renderer?.resize(w, h);
+      try {
+        webglRenderer?.resize(w, h);
+        canvas2dRenderer?.resize(w, h);
+      } catch {
+        if (renderMode === 'webgl') setRenderMode('canvas2d');
+      }
     };
-    window.addEventListener('resize', onResize);
+
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('orientationchange', onResize, { passive: true });
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', onResize);
 
     let rafId = 0;
     let timerId = 0;
-    let lastTime = performance.now();
+    let lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const startTime = lastTime;
-    let sSm = window.scrollY / Math.max(1, SCROLL_K_RATIO * window.innerHeight);
+    const initialVh = getViewportSize().h;
+    let sSm = (window.scrollY || 0) / Math.max(1, SCROLL_K_RATIO * initialVh);
     let secBStart: number | null = null;
     let secCStart: number | null = null;
     let lastUiCommit = 0;
 
     const frame = (now: number) => {
-      const dtMs = Math.min(now - lastTime, 100);
+      if (contextLost) return;
+      rafTickedRef.current = true;
+
+      const dtMs = Math.min(Math.max(0, now - lastTime), 100);
       lastTime = now;
 
-      const rm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const k = Math.max(1, SCROLL_K_RATIO * window.innerHeight);
-      const targetS = Math.max(0, Math.min(STORY_MAX_S, window.scrollY / k));
+      const rm = getPrefersReducedMotion();
+      const { w, h } = getViewportSize();
+      const k = Math.max(1, SCROLL_K_RATIO * h);
+      const scrollTop = window.scrollY ?? window.pageYOffset ?? 0;
+      const targetS = Math.max(0, Math.min(STORY_MAX_S, scrollTop / k));
       sSm = smoothScroll(sSm, targetS, dtMs, rm);
 
       const tau = mapScrollToTau(sSm);
-      const introElapsed = (now - startTime) / 1000;
-      const portraitNow = window.innerWidth <= 820 || window.innerWidth < window.innerHeight;
+      const introElapsed = Math.max(0.4, (now - startTime) / 1000 + 0.35);
+      const portraitNow = w <= 820 || w < h;
       const story = evaluateStoryState(tau, introElapsed, portraitNow, rm);
 
       if (story.sectionBActive) {
@@ -198,15 +311,35 @@ export default function App() {
       const secBElapsed = secBStart !== null ? (now - secBStart) / 1000 : 0;
       const secCElapsed = secCStart !== null ? (now - secCStart) / 1000 : 0;
 
-      // Render WebGL2 gold fibres
-      renderer?.render(story, introElapsed, sSm);
+      // Render active gold fibre engine with strict runtime protection
+      try {
+        if (webglRenderer) {
+          webglRenderer.render(story, introElapsed, sSm);
+        } else if (canvas2dRenderer) {
+          canvas2dRenderer.render(story, introElapsed);
+        }
+      } catch {
+        if (renderMode === 'webgl') {
+          contextLost = true;
+          webglRenderer?.dispose();
+          webglRenderer = null;
+          setRenderMode('canvas2d');
+          return;
+        } else if (renderMode === 'canvas2d') {
+          canvas2dRenderer = null;
+          setRenderMode('css');
+          return;
+        }
+      }
 
-      // Expose state attribute for deterministic verification
+      // Expose state attributes for deterministic verification
       document.body.dataset.storyTau = tau.toFixed(2);
       document.body.dataset.chapter = String(story.activeChapter);
+      document.body.dataset.renderMode = renderMode;
 
-      // Commit React UI overlay updates smoothly (throttled lightly on software GL)
-      const uiInterval = renderer?.isSoftwareGl ? 60 : 16;
+      // Commit React UI overlay updates smoothly
+      const isSlowPath = Boolean(webglRenderer?.isSoftwareGl || renderMode !== 'webgl');
+      const uiInterval = isSlowPath ? 50 : 16;
       if (now - lastUiCommit >= uiInterval) {
         lastUiCommit = now;
         setUiSnapshot({
@@ -217,7 +350,7 @@ export default function App() {
         });
       }
 
-      if (renderer?.isSoftwareGl) {
+      if (isSlowPath) {
         timerId = window.setTimeout(() => {
           rafId = window.requestAnimationFrame(frame);
         }, 32);
@@ -229,44 +362,53 @@ export default function App() {
     rafId = window.requestAnimationFrame(frame);
 
     return () => {
+      contextLost = true;
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      vv?.removeEventListener('resize', onResize);
+      if (canvas && renderMode === 'webgl') {
+        canvas.removeEventListener('webglcontextlost', handleContextLost, false);
+      }
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timerId);
-      renderer?.dispose();
-      rendererRef.current = null;
+      webglRenderer?.dispose();
+      canvas2dRenderer?.dispose();
     };
-  }, []);
+  }, [renderMode]);
 
   const trackHeightPx = Math.round(STORY_MAX_S * SCROLL_K_RATIO * viewportH + viewportH);
-  const navVisible = reducedMotion || uiSnapshot.introElapsed >= 0.067;
 
   return (
-    <div className="relative bg-[#0e0904] text-[#f5f4f7] min-h-screen">
+    <div className="relative bg-[#0e0904] text-[#f5f4f7] min-h-screen min-h-[100dvh]">
       {/* Scroll length track */}
       <div id="track" style={{ height: `${trackHeightPx}px` }} aria-hidden="true" />
 
-      {/* Fixed WebGL2 Stage */}
+      {/* Fixed Stage (WebGL2 -> pristine Canvas2D -> CSS radial gold fallback) */}
       <div id="stage" className="fixed inset-0 z-10 overflow-hidden bg-[#0e0904]">
-        <canvas
-          ref={canvasRef}
-          data-testid="fibre-canvas"
-          className="block w-full h-full"
-          aria-hidden="true"
-        />
-        {webglUnavailable && (
+        {renderMode !== 'css' && (
+          <canvas
+            key={renderMode}
+            ref={canvasRef}
+            data-testid="fibre-canvas"
+            data-render-mode={renderMode}
+            className="block w-full h-full"
+            aria-hidden="true"
+          />
+        )}
+        {renderMode === 'css' && (
           <div
             aria-hidden="true"
             className="absolute inset-0"
             style={{
               background:
-                'radial-gradient(circle at 80% 50%, rgba(231,189,100,0.22) 0%, rgba(165,110,54,0.08) 38%, rgba(14,9,4,1) 75%)',
+                'radial-gradient(circle at 78% 48%, rgba(247,230,196,0.22) 0%, rgba(231,189,100,0.16) 24%, rgba(165,110,54,0.08) 46%, rgba(14,9,4,1) 76%)',
             }}
           />
         )}
       </div>
 
-      {/* Fixed Navigation */}
-      <TopNav visible={navVisible} onJumpBeat={jumpToBeat} />
+      {/* Fixed Navigation — always immediately visible to avoid any blank screen */}
+      <TopNav visible={true} onJumpBeat={jumpToBeat} />
 
       {/* Right-edge Story Chapter Rail */}
       <ChapterRail
